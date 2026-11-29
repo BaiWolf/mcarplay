@@ -133,7 +133,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboardHidden|uiMode"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="standard"
             android:permission="android.permission.DUMP"
             android:taskAffinity="${applicationId}.dashboard"
             android:theme="@style/Theme.CarDashboard" />

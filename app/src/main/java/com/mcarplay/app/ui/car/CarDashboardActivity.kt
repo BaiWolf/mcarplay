@@ -111,11 +111,13 @@ class CarDashboardActivity :
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val source = SessionController.dashboardFor(display?.displayId ?: -1)
-        if (source == null) {
+        if (source == null || !source.acceptsLaunchToken(intent.getStringExtra(DashboardActivityLaunch.EXTRA_SESSION))) {
+            SessionController.appendLog("DASHBOARD: 忽略过期仪表盘启动 display=${display?.displayId ?: -1}")
             finish()
             return
         }
         projection = source
+        SessionController.appendLog("DASHBOARD: 仪表盘绑定当前会话 display=${display?.displayId ?: -1}")
         palette = paletteFor(resources.configuration)
         installedMaps =
             DashboardMaps.apps.mapNotNull { (name, packages) ->
@@ -190,8 +192,20 @@ class CarDashboardActivity :
         if (showSideMusic) homeMap?.let(::selectApp)
     }
 
+    override fun onResume() {
+        super.onResume()
+        finishIfStale()
+    }
+
+    private fun finishIfStale(): Boolean {
+        if (::projection.isInitialized && SessionController.dashboardFor(display?.displayId ?: -1) === projection) return false
+        if (!isFinishing) finish()
+        return true
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (finishIfStale()) return
         val next = paletteFor(newConfig)
         if (palette === next) return
         palette = next
@@ -566,6 +580,7 @@ class CarDashboardActivity :
     }
 
     private fun launchPendingApp(reuseVisibleApp: Boolean = false) {
+        if (finishIfStale()) return
         val component = pendingApp ?: return
         val texture = appView.surfaceTexture ?: return
         if (appView.width <= 0 || appView.height <= 0) return

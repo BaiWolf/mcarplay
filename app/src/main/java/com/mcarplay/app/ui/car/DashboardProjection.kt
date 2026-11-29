@@ -32,6 +32,7 @@ internal class DashboardProjection(
         }
     private val displayLock = Any()
     private val displayOwner = Binder()
+    private val activityLaunch = DashboardActivityLaunch()
     private val dashboardBounds = Rect(0, 0, width, height)
     private var input: ICarInput? = null
     private var carDisplay = -1
@@ -88,9 +89,12 @@ internal class DashboardProjection(
                 check(carDisplay > 0) { "Could not create the dashboard display" }
                 carDisplay
             }
-        check(launch(ComponentName(context, CarDashboardActivity::class.java), displayId)) { "Could not start the dashboard activity" }
+        val component = ComponentName(context, CarDashboardActivity::class.java)
+        check(startActivity(activityLaunch.command(component.flattenToString(), displayId))) { "Could not start the dashboard activity" }
         log("DASHBOARD: 显示就绪 ${width}x$height @$dpi dpi, display=$displayId")
     }
+
+    fun acceptsLaunchToken(token: String?): Boolean = activityLaunch.matches(token)
 
     fun ownsDisplay(displayId: Int): Boolean = synchronized(displayLock) { !closed.get() && carDisplay > 0 && carDisplay == displayId }
 
