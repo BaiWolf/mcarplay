@@ -35,7 +35,10 @@ internal class DashboardProjection(
     private val activityLaunch = DashboardActivityLaunch()
     private val dashboardBounds = Rect(0, 0, width, height)
     private var input: ICarInput? = null
+
+    @Volatile
     private var carDisplay = -1
+
     private var pointerTarget: TouchTarget? = null
     private var pointerX = 0
     private var pointerY = 0
@@ -96,7 +99,9 @@ internal class DashboardProjection(
 
     fun acceptsLaunchToken(token: String?): Boolean = activityLaunch.matches(token)
 
-    fun ownsDisplay(displayId: Int): Boolean = synchronized(displayLock) { !closed.get() && carDisplay > 0 && carDisplay == displayId }
+    // Activity callbacks can run inside a touch whose synchronous injection holds displayLock.
+    // Read the published display ID without waiting for the input event to finish.
+    fun ownsDisplay(displayId: Int): Boolean = displayId > 0 && carDisplay == displayId && !closed.get()
 
     fun displayIds(): Set<Int> = synchronized(displayLock) { listOfNotNull(carDisplay.takeIf { it > 0 }, appDisplay?.id).toSet() }
 
