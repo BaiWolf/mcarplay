@@ -16,6 +16,11 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal fun dashboardDisplayDpi(
+    width: Int,
+    height: Int,
+): Int = (minOf(width, height) * 160 / 440).coerceIn(96, 640)
+
 /** The app pane needs enough logical space without increasing the encoded dashboard resolution. */
 internal fun dashboardAppDisplayDpi(
     appWidth: Int,
@@ -32,6 +37,50 @@ internal fun dashboardAppDisplayDpi(
     return targetDpi.coerceIn(minOf(120, dashboardDpi), dashboardDpi)
 }
 
+internal enum class DashboardAppEntryKind {
+    CAR_LANDSCAPE,
+    STANDARD,
+}
+
+internal data class DashboardAppLaunchAttempt(
+    val kind: DashboardAppEntryKind,
+    val command: String,
+)
+
+internal fun dashboardAppLaunchAttempts(
+    packageName: String,
+    flattenedComponent: String,
+    displayId: Int,
+    preferPortraitMapEntry: Boolean,
+): List<DashboardAppLaunchAttempt> {
+    require(flattenedComponent.matches(Regex("[a-zA-Z0-9_.$/]+"))) { "Invalid Android component" }
+    val standard =
+        DashboardAppLaunchAttempt(
+            DashboardAppEntryKind.STANDARD,
+            "am start --display $displayId -n '$flattenedComponent'",
+        )
+    val carEntry =
+        when (packageName) {
+            "com.autonavi.minimap" -> "com.autonavi.minimap/com.autonavi.map.activity.UcarSplashActivity"
+            "com.baidu.BaiduMap" -> "com.baidu.BaiduMap/com.baidu.hicar.HiCarWelcomeScreen"
+            else -> null
+        } ?: return listOf(standard)
+    val carLandscape =
+        DashboardAppLaunchAttempt(
+            DashboardAppEntryKind.CAR_LANDSCAPE,
+            "am start --display $displayId --activity-single-top " +
+                "-n $carEntry " +
+                "-a com.ucar.intent.action.UCAR -c com.ucar.intent.category.UCAR " +
+                "--ez isUcarMode true --ei displayId $displayId --ei screenMode 1 " +
+                "--ez isUCarNaviUseVerticalScreenLayout false",
+        )
+    return if (preferPortraitMapEntry) {
+        listOf(standard, carLandscape)
+    } else {
+        listOf(carLandscape, standard)
+    }
+}
+
 /** A car UI display feeding the encoder and an app display feeding the UI's TextureView. */
 internal class DashboardProjection(
     private val context: Context,
@@ -40,7 +89,7 @@ internal class DashboardProjection(
     private val log: (String) -> Unit,
 ) : AutoCloseable,
     EventCommandRouter.TouchTarget {
-    private val dpi = (minOf(width, height) * 160 / 440).coerceIn(96, 640)
+    private val dpi = dashboardDisplayDpi(width, height)
     private val closed = AtomicBoolean(false)
     private val worker =
         ScheduledThreadPoolExecutor(1) { task -> Thread(task, "car-dashboard-apps").apply { isDaemon = true } }.apply {
@@ -186,6 +235,7 @@ internal class DashboardProjection(
         reuseVisibleApp: Boolean,
         verifyMap: Boolean,
         canLaunch: () -> Boolean = { true },
+        preferPortraitMapEntry: Boolean = false,
         completed: (Boolean) -> Unit,
     ) {
         fun finish(success: Boolean) {
@@ -202,7 +252,9 @@ internal class DashboardProjection(
                 if (reuseVisibleApp && previousDisplay == display.id && hasVisibleApp(display, component.packageName) != false) {
                     return@enqueue finish(true)
                 }
-                if (!runCatching { launchApp(component, display.id) }.getOrDefault(false)) return@enqueue finish(false)
+                if (!runCatching { launchApp(component, display.id, preferPortraitMapEntry) }.getOrDefault(false)) {
+                    return@enqueue finish(false)
+                }
                 if (verifyMap) {
                     // A successful am start can still be followed by the map immediately exiting.
                     checkAfterMapLaunch(display, component.packageName, ::finish)
@@ -329,41 +381,41 @@ internal class DashboardProjection(
             }
         }
 
-    private fun launch(
-        component: ComponentName,
-        displayId: Int,
-    ): Boolean {
-        val name = component.flattenToString()
-        require(name.matches(Regex("[a-zA-Z0-9_.$/]+"))) { "Invalid Android component" }
-        return startActivity("am start --display $displayId -n '$name'")
-    }
-
     private fun launchApp(
         component: ComponentName,
         displayId: Int,
+        preferPortraitMapEntry: Boolean,
     ): Boolean {
-        val carEntry =
-            when (component.packageName) {
-                "com.autonavi.minimap" -> "com.autonavi.minimap/com.autonavi.map.activity.UcarSplashActivity"
-                "com.baidu.BaiduMap" -> "com.baidu.BaiduMap/com.baidu.hicar.HiCarWelcomeScreen"
-                else -> null
-            }
-        if (carEntry != null) {
-            val startsCarMode =
-                startActivity(
-                    "am start --display $displayId --activity-single-top " +
-                        "-n $carEntry " +
-                        "-a com.ucar.intent.action.UCAR -c com.ucar.intent.category.UCAR " +
-                        "--ez isUcarMode true --ei displayId $displayId --ei screenMode 1 " +
-                        "--ez isUCarNaviUseVerticalScreenLayout false",
-                )
-            if (startsCarMode) {
-                log("DASHBOARD: 已启动车载横屏入口 ${component.packageName}")
+        val attempts =
+            dashboardAppLaunchAttempts(
+                packageName = component.packageName,
+                flattenedComponent = component.flattenToString(),
+                displayId = displayId,
+                preferPortraitMapEntry = preferPortraitMapEntry,
+            )
+        if (attempts.size == 1) {
+            return startActivity(attempts.single().command)
+        }
+        attempts.forEachIndexed { index, attempt ->
+            if (startActivity(attempt.command)) {
+                val message =
+                    when (attempt.kind) {
+                        DashboardAppEntryKind.CAR_LANDSCAPE -> "DASHBOARD: 已启动车载横屏入口 ${component.packageName}"
+                        DashboardAppEntryKind.STANDARD -> "DASHBOARD: 三栏已启动普通手机版入口 ${component.packageName}"
+                    }
+                log(message)
                 return true
             }
-            log("DASHBOARD: 车载入口不可用，尝试普通地图入口 ${component.packageName}")
+            if (index == 0) {
+                val fallback =
+                    when (attempt.kind) {
+                        DashboardAppEntryKind.CAR_LANDSCAPE -> "DASHBOARD: 车载入口不可用，尝试普通地图入口 ${component.packageName}"
+                        DashboardAppEntryKind.STANDARD -> "DASHBOARD: 普通手机版入口不可用，回退车载入口 ${component.packageName}"
+                    }
+                log(fallback)
+            }
         }
-        return launch(component, displayId)
+        return false
     }
 
     private fun startActivity(command: String): Boolean {

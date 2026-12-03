@@ -31,8 +31,17 @@
     <string name="car_sim_network">SIM %1$d, %2$s</string>
     <string name="car_status_unknown">—</string>
     <string name="car_choose_player">Choose music player</string>
+    <string name="car_open_player">Open music player</string>
     <string name="car_no_players">No launchable music players were found.</string>
     <string name="car_music_idle">Nothing playing</string>
+    <string name="car_center_clock_hybrid">Hybrid analog clock, tap to switch style</string>
+    <string name="car_center_clock_digital">Digital clock, tap to switch style</string>
+    <string name="car_center_pet">Dashboard pet, tap to animate, long-press to switch</string>
+    <string name="car_choose_pet">Switch pet</string>
+    <string name="car_pet_switched">Switched pet: %1$s</string>
+    <string name="car_pet_otter">Otter</string>
+    <string name="car_pet_huajuan">Huajuan Cat</string>
+    <string name="car_pet_capybara">Capybara</string>
     <string name="car_media_access">Grant notification access on the phone to show track details</string>
     <string name="car_navigation">Map</string>
     <string name="car_back">Back</string>

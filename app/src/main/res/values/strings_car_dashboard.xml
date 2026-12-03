@@ -31,8 +31,17 @@
     <string name="car_sim_network">SIM %1$d，%2$s</string>
     <string name="car_status_unknown">—</string>
     <string name="car_choose_player">选择音乐播放器</string>
+    <string name="car_open_player">打开音乐播放器</string>
     <string name="car_no_players">没有检测到可打开的音乐播放器。</string>
     <string name="car_music_idle">暂无播放</string>
+    <string name="car_center_clock_hybrid">混合表盘时钟，点按切换样式</string>
+    <string name="car_center_clock_digital">数字时钟，点按切换样式</string>
+    <string name="car_center_pet">车机萌宠，点按播放动画，长按切换</string>
+    <string name="car_choose_pet">切换萌宠</string>
+    <string name="car_pet_switched">已切换萌宠：%1$s</string>
+    <string name="car_pet_otter">水獭</string>
+    <string name="car_pet_huajuan">花卷猫</string>
+    <string name="car_pet_capybara">卡皮巴拉</string>
     <string name="car_media_access">在手机上授予通知使用权以显示歌曲信息</string>
     <string name="car_navigation">导航</string>
     <string name="car_back">返回</string>
