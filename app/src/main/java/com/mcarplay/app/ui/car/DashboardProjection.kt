@@ -81,6 +81,41 @@ internal fun dashboardAppLaunchAttempts(
     }
 }
 
+/** A start is provisional until the map is visible on the requested display. */
+internal fun runDashboardAppLaunchAttempts(
+    attempts: List<DashboardAppLaunchAttempt>,
+    isCurrent: () -> Boolean,
+    start: (DashboardAppLaunchAttempt) -> Boolean,
+    verify: ((reportVisible: (Boolean) -> Unit) -> Unit)?,
+    onFallback: (DashboardAppLaunchAttempt) -> Unit = {},
+    completed: (Boolean) -> Unit,
+) {
+    fun tryNext(index: Int) {
+        val attempt = attempts.getOrNull(index)
+        if (!isCurrent() || attempt == null) {
+            completed(false)
+            return
+        }
+
+        fun onResult(visible: Boolean) {
+            if (!isCurrent()) {
+                completed(false)
+            } else if (visible) {
+                completed(true)
+            } else {
+                if (index + 1 < attempts.size) onFallback(attempt)
+                tryNext(index + 1)
+            }
+        }
+        when {
+            !start(attempt) -> onResult(false)
+            verify == null -> onResult(true)
+            else -> verify(::onResult)
+        }
+    }
+    tryNext(0)
+}
+
 /** A car UI display feeding the encoder and an app display feeding the UI's TextureView. */
 internal class DashboardProjection(
     private val context: Context,
@@ -239,7 +274,7 @@ internal class DashboardProjection(
         completed: (Boolean) -> Unit,
     ) {
         fun finish(success: Boolean) {
-            if (!success && !closed.get()) log("DASHBOARD: 应用打开失败 ${component.packageName}")
+            if (!success && !closed.get() && canLaunch()) log("DASHBOARD: 应用打开失败 ${component.packageName}")
             completed(success)
         }
         if (!enqueue {
@@ -252,15 +287,7 @@ internal class DashboardProjection(
                 if (reuseVisibleApp && previousDisplay == display.id && hasVisibleApp(display, component.packageName) != false) {
                     return@enqueue finish(true)
                 }
-                if (!runCatching { launchApp(component, display.id, preferPortraitMapEntry) }.getOrDefault(false)) {
-                    return@enqueue finish(false)
-                }
-                if (verifyMap) {
-                    // A successful am start can still be followed by the map immediately exiting.
-                    checkAfterMapLaunch(display, component.packageName, ::finish)
-                } else {
-                    finish(true)
-                }
+                launchApp(component, display, preferPortraitMapEntry, verifyMap, canLaunch, ::finish)
             }
         ) {
             finish(false)
@@ -270,17 +297,18 @@ internal class DashboardProjection(
     private fun checkAfterMapLaunch(
         display: AppDisplay,
         packageName: String,
+        isCurrent: () -> Boolean,
         completed: (Boolean) -> Unit,
         remaining: Int = 3,
     ) {
         try {
             worker.schedule({
-                if (closed.get() || appDisplay?.id != display.id) {
+                if (!isCurrent() || appDisplay !== display) {
                     completed(false)
                 } else if (hasVisibleApp(display, packageName) != false) {
                     completed(true)
                 } else if (remaining > 1) {
-                    checkAfterMapLaunch(display, packageName, completed, remaining - 1)
+                    checkAfterMapLaunch(display, packageName, isCurrent, completed, remaining - 1)
                 } else {
                     completed(false)
                 }
@@ -383,39 +411,49 @@ internal class DashboardProjection(
 
     private fun launchApp(
         component: ComponentName,
-        displayId: Int,
+        display: AppDisplay,
         preferPortraitMapEntry: Boolean,
-    ): Boolean {
+        verifyMap: Boolean,
+        canLaunch: () -> Boolean,
+        completed: (Boolean) -> Unit,
+    ) {
         val attempts =
-            dashboardAppLaunchAttempts(
-                packageName = component.packageName,
-                flattenedComponent = component.flattenToString(),
-                displayId = displayId,
-                preferPortraitMapEntry = preferPortraitMapEntry,
-            )
-        if (attempts.size == 1) {
-            return startActivity(attempts.single().command)
-        }
-        attempts.forEachIndexed { index, attempt ->
-            if (startActivity(attempt.command)) {
-                val message =
-                    when (attempt.kind) {
-                        DashboardAppEntryKind.CAR_LANDSCAPE -> "DASHBOARD: 已启动车载横屏入口 ${component.packageName}"
-                        DashboardAppEntryKind.STANDARD -> "DASHBOARD: 三栏已启动普通手机版入口 ${component.packageName}"
-                    }
-                log(message)
-                return true
+            runCatching {
+                dashboardAppLaunchAttempts(component.packageName, component.flattenToString(), display.id, preferPortraitMapEntry)
+            }.getOrElse { return completed(false) }
+        val isCurrent = { !closed.get() && appDisplay === display && canLaunch() }
+        val verify: (((Boolean) -> Unit) -> Unit)? =
+            if (verifyMap) {
+                { reportVisible -> checkAfterMapLaunch(display, component.packageName, isCurrent, reportVisible) }
+            } else {
+                null
             }
-            if (index == 0) {
+        runDashboardAppLaunchAttempts(
+            attempts = attempts,
+            isCurrent = isCurrent,
+            start = { attempt ->
+                val started = runCatching { startActivity(attempt.command) }.getOrDefault(false)
+                if (started && attempts.size > 1) {
+                    val entry =
+                        when (attempt.kind) {
+                            DashboardAppEntryKind.CAR_LANDSCAPE -> "车载横屏入口"
+                            DashboardAppEntryKind.STANDARD -> "普通手机版入口"
+                        }
+                    log("DASHBOARD: 已请求启动$entry ${component.packageName}")
+                }
+                started
+            },
+            verify = verify,
+            onFallback = { attempt ->
                 val fallback =
                     when (attempt.kind) {
                         DashboardAppEntryKind.CAR_LANDSCAPE -> "DASHBOARD: 车载入口不可用，尝试普通地图入口 ${component.packageName}"
                         DashboardAppEntryKind.STANDARD -> "DASHBOARD: 普通手机版入口不可用，回退车载入口 ${component.packageName}"
                     }
                 log(fallback)
-            }
-        }
-        return false
+            },
+            completed = completed,
+        )
     }
 
     private fun startActivity(command: String): Boolean {

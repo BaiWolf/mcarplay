@@ -174,6 +174,18 @@ class DashboardPetViewTest {
         assertFalse(petView.currentState().playingAnimation)
         assertFalse(fakeAnimDrawables.last().isRunning)
         assertEquals(countBeforeStop, requestedAnimations.size)
+
+        // Still reflect the music state while hidden, but don't decode an animation.
+        petView.setPlayingMusic(false)
+        petView.setPlayingMusic(true)
+        assertTrue(petView.currentState().playingMusic)
+        assertFalse(petView.currentState().playingAnimation)
+        assertEquals(countBeforeStop, requestedAnimations.size)
+
+        petView.startIdleScheduler()
+        assertEquals(countBeforeStop, requestedAnimations.size)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10_000L))
+        assertEquals(countBeforeStop + 1, requestedAnimations.size)
     }
 
     private class FakeAnimatableDrawable(

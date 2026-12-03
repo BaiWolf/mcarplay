@@ -9,6 +9,7 @@ import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -42,6 +43,36 @@ internal fun dashboardPanelSize(
 
 internal fun dashboardPanelScrimColor(dark: Boolean): Int = if (dark) 0x78060c14 else 0x520e1b2a
 
+/** The overlay shares a window with the dashboard, so it has to manage focus explicitly. */
+internal class DashboardPanelFocus(
+    private val background: ViewGroup,
+) {
+    private var previousFocus: View? = null
+    private var restoreBackground: (() -> Unit)? = null
+
+    fun enter(initialFocus: View) {
+        if (restoreBackground == null) {
+            previousFocus = background.findFocus()
+            val oldFocusability = background.descendantFocusability
+            val oldAccessibility = background.importantForAccessibility
+            restoreBackground = {
+                background.descendantFocusability = oldFocusability
+                background.importantForAccessibility = oldAccessibility
+            }
+            background.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            background.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        initialFocus.requestFocus()
+    }
+
+    fun exit() {
+        restoreBackground?.invoke()
+        restoreBackground = null
+        previousFocus?.takeIf { it.isShown }?.requestFocus()
+        previousFocus = null
+    }
+}
+
 internal fun createDashboardGlassPanel(
     context: Context,
     heading: String,
@@ -55,6 +86,7 @@ internal fun createDashboardGlassPanel(
     onDismiss: () -> Unit,
     onOptionClick: (DashboardPanelOption) -> Unit,
     onInvalidateSubtree: (View) -> Unit,
+    onInitialFocus: (View) -> Unit = {},
 ): View {
     val density = context.resources.displayMetrics.density
 
@@ -111,6 +143,7 @@ internal fun createDashboardGlassPanel(
             contentDescription = closeDescription
             isClickable = true
             isFocusable = true
+            isFocusableInTouchMode = true
             clipToOutline = true
             setTextColor(palette.text)
             background =
@@ -130,6 +163,7 @@ internal fun createDashboardGlassPanel(
         }
     header.addView(headingView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     header.addView(closeButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(12) })
+    onInitialFocus(closeButton)
     card.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
     val divider =

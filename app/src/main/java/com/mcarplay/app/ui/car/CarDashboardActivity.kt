@@ -12,7 +12,6 @@ import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
@@ -85,13 +84,16 @@ class CarDashboardActivity :
     }
     private var palette = DashboardPalette.LIGHT
     private val themeUpdates = mutableListOf<() -> Unit>()
-    private var launchGeneration = 0
+
+    @Volatile private var launchGeneration = 0
     private var pendingApp: ComponentName? = null
     private var foregroundApp: ComponentName? = null
     private lateinit var installedMaps: List<Pair<Int, ComponentName>>
     private var homeMap: ComponentName? = null
     private lateinit var panelHost: FrameLayout
+    private lateinit var panelFocus: DashboardPanelFocus
     private var panelOverlay: View? = null
+    private var dashboardStarted = false
     private val statusHandler = Handler(Looper.getMainLooper())
     private val playerResume by lazy {
         DashboardPlayerResume(
@@ -226,6 +228,7 @@ class CarDashboardActivity :
             }
         }
         panelHost = FrameLayout(this).apply { visibility = View.GONE }
+        panelFocus = DashboardPanelFocus(root)
         val screen =
             FrameLayout(this)
                 .apply {
@@ -582,24 +585,14 @@ class CarDashboardActivity :
         pressed: () -> Unit,
     ): ImageButton =
         iconButton(description, icon, surfaceAlpha = 0, pressed = pressed)
-            .themed {
-                val insetX = dp((DOCK_TOUCH_WIDTH_DP - DOCK_TILE_DP) / 2)
-                val insetY = dp((DOCK_TOUCH_HEIGHT_DP - DOCK_TILE_DP) / 2)
-                if (withPlate) {
-                    background =
-                        InsetDrawable(
-                            glassRipple(this, LiquidGlassVariant.ICON_TILE, DOCK_TILE_CORNER_DP),
-                            insetX,
-                            insetY,
-                            insetX,
-                            insetY,
-                        )
-                    val glyphInset = dp(DOCK_PLATE_GLYPH_INSET_DP)
-                    setPadding(insetX + glyphInset, insetY + glyphInset, insetX + glyphInset, insetY + glyphInset)
-                } else {
-                    setPadding(insetX, insetY, insetX, insetY)
-                }
-            }
+            .themed { styleDockButton(this, withPlate) }
+
+    private fun styleDockButton(
+        view: ImageButton,
+        withPlate: Boolean,
+    ) = view.applyDashboardDockTile(withPlate, ::dp) {
+        if (withPlate) glassRipple(view, LiquidGlassVariant.ICON_TILE, DOCK_TILE_CORNER_DP) else actionBackground(Color.TRANSPARENT)
+    }
 
     private fun addWallpaperTextShadow(text: TextView) {
         val shadow = if (palette === DashboardPalette.DARK) 0xcc000000.toInt() else 0xd9ffffff.toInt()
@@ -615,7 +608,7 @@ class CarDashboardActivity :
 
     private fun setAppDrawerVisible(visible: Boolean) {
         appDrawer.visibility = if (visible) View.VISIBLE else View.GONE
-        if (visible) centerPet?.stopAnimations() else centerPet?.startIdleScheduler()
+        updatePetAnimationVisibility()
         // Hide the map below the selector without detaching its live TextureView.
         dashboardContent.alpha = if (visible) 0f else 1f
         dashboardContent.importantForAccessibility =
@@ -640,25 +633,33 @@ class CarDashboardActivity :
 
     override fun onStart() {
         super.onStart()
+        dashboardStarted = true
         if (::networkStatus.isInitialized) {
             simSignals.start()
             statusHandler.post(refreshStatus)
             statusHandler.post(refreshProgress)
         }
         centerClock?.startUpdates()
-        if (!::appDrawer.isInitialized || appDrawer.visibility != View.VISIBLE) {
-            centerPet?.startIdleScheduler()
-        }
+        updatePetAnimationVisibility()
     }
 
     override fun onStop() {
+        dashboardStarted = false
         playerResume.cancel()
         statusHandler.removeCallbacks(refreshStatus)
         statusHandler.removeCallbacks(refreshProgress)
         centerClock?.stopUpdates()
-        centerPet?.stopAnimations()
+        updatePetAnimationVisibility()
         if (::networkStatus.isInitialized) simSignals.stop()
         super.onStop()
+    }
+
+    private fun updatePetAnimationVisibility() {
+        if (dashboardStarted && ::appDrawer.isInitialized && appDrawer.visibility != View.VISIBLE) {
+            centerPet?.startIdleScheduler()
+        } else {
+            centerPet?.stopAnimations()
+        }
     }
 
     private fun renderStatus(state: DashboardStatus) {
@@ -779,6 +780,7 @@ class CarDashboardActivity :
         dismissPanel(restoreInput = false)
         val containerWidth = panelHost.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val containerHeight = panelHost.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        var initialFocus: View? = null
         val overlay =
             createDashboardGlassPanel(
                 context = this,
@@ -797,11 +799,13 @@ class CarDashboardActivity :
                     if (panelOverlay == null) updateAppInputBounds()
                 },
                 onInvalidateSubtree = ::invalidateGlassSubtree,
+                onInitialFocus = { initialFocus = it },
             )
         panelHost.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         panelHost.visibility = View.VISIBLE
         panelOverlay = overlay
         projection.setAppInputBounds(null)
+        initialFocus?.let(panelFocus::enter)
     }
 
     private fun dismissPanel(restoreInput: Boolean = true) {
@@ -809,6 +813,7 @@ class CarDashboardActivity :
         panelHost.removeAllViews()
         panelHost.visibility = View.GONE
         panelOverlay = null
+        panelFocus.exit()
         if (restoreInput) updateAppInputBounds()
     }
 
@@ -864,7 +869,7 @@ class CarDashboardActivity :
             appView.height,
             reuseVisibleApp,
             isMap,
-            canLaunch,
+            canLaunch = { generation == launchGeneration && canLaunch() },
             preferPortraitMapEntry = isMap && paneLayout.preferPortraitMapEntry,
         ) { ok ->
             runOnUiThread {
@@ -1055,7 +1060,10 @@ class CarDashboardActivity :
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
-    private fun renderMapButton(view: ImageButton) = renderDockAppIcon(view, homeMap, R.drawable.ic_dashboard_map)
+    private fun renderMapButton(view: ImageButton) {
+        val icon = homeMap?.let { runCatching { packageManager.getActivityIcon(it) }.getOrNull() }
+        renderDockIcon(view, icon, R.drawable.ic_dashboard_map, plateOnFallback = true)
+    }
 
     private fun renderSettingsButton(view: ImageButton) {
         val icon =
@@ -1068,29 +1076,17 @@ class CarDashboardActivity :
         val pkg = dockPlayerPackage()
         dockPlayerIconPackage = pkg
         val icon = pkg?.let { runCatching { packageManager.getApplicationIcon(it) }.getOrNull() }
-        renderDockIcon(view, icon, R.drawable.ic_music)
-    }
-
-    private fun renderDockAppIcon(
-        view: ImageButton,
-        component: ComponentName?,
-        fallbackIcon: Int,
-    ) {
-        val icon = component?.let { runCatching { packageManager.getActivityIcon(it) }.getOrNull() }
-        renderDockIcon(view, icon, fallbackIcon)
+        renderDockIcon(view, icon, R.drawable.ic_music, plateOnFallback = true)
     }
 
     private fun renderDockIcon(
         view: ImageButton,
         icon: Drawable?,
         fallbackIcon: Int,
+        plateOnFallback: Boolean = false,
     ) {
-        if (icon == null) {
-            view.imageTintList = ColorStateList.valueOf(palette.text)
-            view.setImageResource(fallbackIcon)
-        } else {
-            view.imageTintList = null
-            view.setImageDrawable(icon)
+        view.renderDashboardDockIcon(icon, fallbackIcon, palette.text, plateOnFallback) { withPlate ->
+            styleDockButton(view, withPlate)
         }
     }
 
@@ -1228,6 +1224,7 @@ class CarDashboardActivity :
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     override fun onDestroy() {
+        ++launchGeneration
         playerResume.cancel()
         centerClock?.stopUpdates()
         centerPet?.stopAnimations()

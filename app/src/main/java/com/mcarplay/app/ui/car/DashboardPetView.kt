@@ -210,7 +210,7 @@ internal class DashboardPetView(
                 invalidate()
             }
         }
-        if (playOnce) {
+        if (playOnce && idleSchedulerRunning) {
             playAssetOnce(pet.fullAsset, expectedGen = nextAnimGen)
         } else if (idleSchedulerRunning) {
             scheduleNextIdleAction()
@@ -218,6 +218,7 @@ internal class DashboardPetView(
     }
 
     fun startIdleScheduler() {
+        if (idleSchedulerRunning) return
         idleSchedulerRunning = true
         if (!state.playingAnimation) {
             scheduleNextIdleAction()
@@ -225,6 +226,7 @@ internal class DashboardPetView(
     }
 
     fun playIdleMiniAction() {
+        if (!idleSchedulerRunning) return
         val clips = state.pet.idleActionAssets
         if (clips.isEmpty()) return
         val index = pickNextIdleClipIndex(clips.size, lastIdleClipIndex, randomInt(clips.size))
@@ -235,6 +237,7 @@ internal class DashboardPetView(
     }
 
     fun playOnce() {
+        if (!idleSchedulerRunning) return
         mainHandler.removeCallbacks(idleActionRunnable)
         val nextAnimGen = ++animGeneration
         playAssetOnce(state.pet.fullAsset, expectedGen = nextAnimGen)
@@ -249,7 +252,7 @@ internal class DashboardPetView(
         decodeInBackground("dashboard-pet-anim") {
             val loaded = assetLoader.loadAnimation(assetPath)
             runOnUi {
-                if (expectedGen != animGeneration || state.pet != targetPet) return@runOnUi
+                if (!idleSchedulerRunning || expectedGen != animGeneration || state.pet != targetPet) return@runOnUi
                 if (loaded is AnimatedImageDrawable) {
                     loaded.repeatCount = 0
                 }

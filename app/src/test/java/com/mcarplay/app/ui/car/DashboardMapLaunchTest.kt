@@ -76,4 +76,72 @@ class DashboardMapLaunchTest {
             preferPortraitMapEntry = true,
         )
     }
+
+    @Test
+    fun acceptedStartWithNoVisibleMapFallsBackToNextEntry() {
+        val attempts = threePaneAmapAttempts()
+        val started = mutableListOf<DashboardAppLaunchAttempt>()
+        val verifications = mutableListOf<(Boolean) -> Unit>()
+        val results = mutableListOf<Boolean>()
+        runDashboardAppLaunchAttempts(
+            attempts = attempts,
+            isCurrent = { true },
+            start = { started.add(it) },
+            verify = { verifications.add(it) },
+            completed = { results.add(it) },
+        )
+        assertEquals(attempts.take(1), started)
+        assertTrue(results.isEmpty())
+        verifications.single()(false)
+        assertEquals(attempts, started)
+        verifications.last()(true)
+        assertEquals(listOf(true), results)
+    }
+
+    @Test
+    fun obsoleteLaunchCannotStartFallbackAfterVerification() {
+        var current = true
+        val started = mutableListOf<DashboardAppLaunchAttempt>()
+        val verifications = mutableListOf<(Boolean) -> Unit>()
+        val results = mutableListOf<Boolean>()
+        val attempts = threePaneAmapAttempts()
+        runDashboardAppLaunchAttempts(
+            attempts = attempts,
+            isCurrent = { current },
+            start = { started.add(it) },
+            verify = { verifications.add(it) },
+            completed = { results.add(it) },
+        )
+        current = false
+        verifications.single()(false)
+        assertEquals(attempts.take(1), started)
+        assertEquals(listOf(false), results)
+    }
+
+    @Test
+    fun rejectedStartDoesNotVerifyOrRetryPastLastEntry() {
+        val attempts = threePaneAmapAttempts()
+        val started = mutableListOf<DashboardAppLaunchAttempt>()
+        val results = mutableListOf<Boolean>()
+        runDashboardAppLaunchAttempts(
+            attempts = attempts,
+            isCurrent = { true },
+            start = {
+                started.add(it)
+                false
+            },
+            verify = { error("A rejected start cannot be verified") },
+            completed = { results.add(it) },
+        )
+        assertEquals(attempts, started)
+        assertEquals(listOf(false), results)
+    }
+
+    private fun threePaneAmapAttempts() =
+        dashboardAppLaunchAttempts(
+            packageName = "com.autonavi.minimap",
+            flattenedComponent = "com.autonavi.minimap/.Main",
+            displayId = 205,
+            preferPortraitMapEntry = true,
+        )
 }

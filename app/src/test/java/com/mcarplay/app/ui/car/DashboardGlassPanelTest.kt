@@ -1,20 +1,55 @@
 package com.mcarplay.app.ui.car
 
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class DashboardGlassPanelTest {
+    @Test
+    fun panelMovesFocusAwayFromDashboardAndRestoresItOnDismiss() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val root = FrameLayout(activity)
+            val background = FrameLayout(activity)
+            val previous = View(activity).apply { isFocusableInTouchMode = true }
+            val panel = FrameLayout(activity)
+            val close = View(activity).apply { isFocusableInTouchMode = true }
+            root.addView(background)
+            background.addView(previous)
+            activity.setContentView(root)
+            assertTrue(previous.requestFocus())
+            root.addView(panel)
+            panel.addView(close)
+
+            val focus = DashboardPanelFocus(background)
+            focus.enter(close)
+            assertTrue(close.hasFocus())
+            assertFalse(previous.requestFocus())
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, background.importantForAccessibility)
+
+            root.removeView(panel)
+            focus.exit()
+            assertTrue(previous.hasFocus())
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO, background.importantForAccessibility)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test
     fun panelSizeScalesCleanlyAcrossCarDisplayDimensions() {
         val fullHd = dashboardPanelSize(containerWidthPx = 1920, containerHeightPx = 1080, density = 2.45f)
