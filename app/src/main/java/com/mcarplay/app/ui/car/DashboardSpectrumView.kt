@@ -14,7 +14,6 @@ import android.view.View
 import com.mcarplay.app.R
 import com.mcarplay.app.audio.AudioSpectrumState
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -31,21 +30,6 @@ internal enum class DashboardSpectrumStyle(
     companion object {
         fun fromId(id: String?): DashboardSpectrumStyle = entries.firstOrNull { it.id == id } ?: WAVEFORM
     }
-}
-
-internal fun fallbackSpectrumBand(
-    bandIndex: Int,
-    bandCount: Int,
-    phaseSec: Float,
-): Float {
-    val norm = if (bandCount <= 1) 0.5f else bandIndex.toFloat() / (bandCount - 1)
-    val leftLobe = sin(norm * PI).toFloat().pow(0.75f)
-    val ripple = 0.5f + 0.5f * abs(sin(norm * PI * 2.0)).toFloat()
-    val w1 = sin(phaseSec * 3.4f + bandIndex * 0.55f)
-    val w2 = sin(phaseSec * 5.8f - bandIndex * 0.85f)
-    val envelope = 0.42f + 0.58f * leftLobe * ripple
-    val raw = (0.48f + 0.24f * w1 + 0.16f * w2) * envelope
-    return raw.coerceIn(0.14f, 0.92f)
 }
 
 /**
@@ -67,7 +51,6 @@ internal class DashboardSpectrumView(
     private var playingMusic = false
     private var updatesRunning = false
     private var animScheduled = false
-    private var animStartMs = nowElapsedMs()
     private val handler = Handler(Looper.getMainLooper())
 
     private val rawBands = FloatArray(AudioSpectrumState.BAND_COUNT)
@@ -141,7 +124,6 @@ internal class DashboardSpectrumView(
         if (playingMusic == playing) return
         playingMusic = playing
         if (playing && updatesRunning && !animScheduled) {
-            animStartMs = nowElapsedMs()
             animScheduled = true
             handler.post(frameTick)
         }
@@ -151,7 +133,6 @@ internal class DashboardSpectrumView(
     fun startUpdates() {
         if (updatesRunning) return
         updatesRunning = true
-        animStartMs = nowElapsedMs()
         if (!animScheduled && (playingMusic || displayBands.any { it > 0.01f } || peakBands.any { it > 0.01f })) {
             animScheduled = true
             handler.post(frameTick)
@@ -201,19 +182,13 @@ internal class DashboardSpectrumView(
         selectStyle(style.next())
     }
 
-    private fun stepFrame(): Boolean {
-        val now = nowElapsedMs()
-        val hasLivePcm = playingMusic && AudioSpectrumState.readBands(now, rawBands)
-        val phaseSec = (now - animStartMs) * 0.001f
+    internal fun stepFrame(): Boolean {
+        val hasLivePcm = playingMusic && AudioSpectrumState.readBands(nowElapsedMs(), rawBands)
         var settled = true
 
         for (i in displayBands.indices) {
-            val target =
-                when {
-                    !playingMusic -> 0f
-                    hasLivePcm -> rawBands[i]
-                    else -> fallbackSpectrumBand(i, displayBands.size, phaseSec)
-                }
+            // A playing MediaSession can have no capturable audio. Decay to rest rather than invent a beat.
+            val target = if (hasLivePcm) rawBands[i] else 0f
             val current = displayBands[i]
             val next =
                 if (target >= current) {

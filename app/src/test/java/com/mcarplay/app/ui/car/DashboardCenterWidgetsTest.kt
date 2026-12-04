@@ -163,6 +163,38 @@ class DashboardCenterWidgetsTest {
     }
 
     @Test
+    fun spectrumRestsWhenPcmIsMissingOrStaleAndResumesWithFreshAudio() {
+        AudioSpectrumState.reset()
+        var nowMs = 1_000L
+        val view = DashboardSpectrumView(RuntimeEnvironment.getApplication(), nowElapsedMs = { nowMs })
+        try {
+            view.setMediaState(playing = true)
+            assertTrue("No PCM: stay at rest even when the player says it is playing", view.stepFrame())
+
+            // 500 Hz stereo test tone at 48 kHz (96 samples per period).
+            val pcm =
+                ByteArray(256 * 4) { index ->
+                    when {
+                        index % 2 == 0 -> 0
+                        index / 4 % 96 < 48 -> 48
+                        else -> -48
+                    }
+                }
+            AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, nowMs)
+            assertFalse("Fresh PCM: bars should respond", view.stepFrame())
+
+            nowMs += 351L
+            repeat(60) { view.stepFrame() }
+            assertTrue("Stale PCM: decay to rest without a synthetic beat", view.stepFrame())
+
+            AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, nowMs)
+            assertFalse("Fresh PCM after a gap: resume the spectrum", view.stepFrame())
+        } finally {
+            AudioSpectrumState.reset()
+        }
+    }
+
+    @Test
     fun allThreeCenterWidgetsDrawSafelyAcrossDarkAndLightThemesAndSwitchCleanly() {
         AudioSpectrumState.reset()
         val context = RuntimeEnvironment.getApplication()
@@ -236,10 +268,6 @@ class DashboardCenterWidgetsTest {
 
         host.setMediaState(playing = false)
         host.draw(Canvas())
-
-        // Fallback spectrum helper stays bounded
-        val fallback = fallbackSpectrumBand(bandIndex = 5, bandCount = 18, phaseSec = 1.25f)
-        assertTrue(fallback in 0.14f..0.92f)
 
         // 4. Long-press wraps back to WEATHER
         assertTrue(host.performLongClick())
