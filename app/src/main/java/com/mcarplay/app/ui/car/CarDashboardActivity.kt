@@ -71,7 +71,9 @@ class CarDashboardActivity :
     private lateinit var batteryStatusIcon: ImageView
     private lateinit var batteryStatus: TextView
     private var centerClock: DashboardClockView? = null
-    private var centerPet: DashboardPetView? = null
+    private var centerWidget: DashboardCenterWidgetHost? = null
+    private var threePaneRow: DashboardThreePaneRow? = null
+    private val sessionStartedAtMs = SystemClock.elapsedRealtime()
     private var lastPhoneStatus: DashboardStatus? = null
     private var simStatuses = emptyList<DashboardSimSignal>()
     private val simSignals by lazy {
@@ -194,6 +196,10 @@ class CarDashboardActivity :
             FrameLayout(this)
                 .apply {
                     clipToOutline = true
+                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        updateAppInputBounds()
+                        if (::dashboardContent.isInitialized) invalidateGlassSubtree(dashboardContent)
+                    }
                 }.themed {
                     background = glassDrawable(this, LiquidGlassVariant.CARD, 20)
                 }
@@ -206,8 +212,27 @@ class CarDashboardActivity :
         area.addView(appView, FrameLayout.LayoutParams(-1, -1))
         homeView = createHome(showSideMusic)
         area.addView(homeView, FrameLayout.LayoutParams(-1, -1))
-        val dashboard = LinearLayout(this).also { dashboardContent = it }
-        paneLayout.arrange(dashboard, area, gap, ::createCenterPlaceholder) { createMusic(expanded = true) }
+        val dashboard: View =
+            if (paneLayout == DashboardPaneLayout.THREE_PANES) {
+                val savedOrder =
+                    DashboardThreePaneOrder.fromId(getPreferences(MODE_PRIVATE).getString(THREE_PANE_ORDER, null))
+                DashboardThreePaneRow(
+                    context = this,
+                    mapPane = area,
+                    clockPane = createCenterPlaceholder(),
+                    musicPane = createMusic(expanded = true),
+                    gapPx = gap,
+                    initialOrder = savedOrder,
+                ).also {
+                    threePaneRow = it
+                    dashboardContent = it
+                }
+            } else {
+                LinearLayout(this).also { row ->
+                    dashboardContent = row
+                    paneLayout.arrange(row, area, gap, ::createCenterPlaceholder) { createMusic(expanded = true) }
+                }
+            }
         appDrawer =
             FrameLayout(this).apply {
                 visibility = View.GONE
@@ -267,31 +292,41 @@ class CarDashboardActivity :
                 }.themed {
                     updateTheme(palette, palette === DashboardPalette.DARK)
                 }
-        val savedPet = DashboardPet.fromId(prefs.getString(CENTER_PET, null))
-        val pet =
-            DashboardPetView(this)
+        val savedWidget = DashboardCenterWidget.fromId(prefs.getString(CENTER_WIDGET, null))
+        val widgetHost =
+            DashboardCenterWidgetHost(this, sessionStartedAtMs)
                 .apply {
-                    onPetChanged = { nextPet ->
-                        prefs.edit().putString(CENTER_PET, nextPet.id).apply()
+                    onWidgetChanged = { nextWidget ->
+                        prefs.edit().putString(CENTER_WIDGET, nextWidget.id).apply()
                         Toast
                             .makeText(
                                 this@CarDashboardActivity,
-                                getString(R.string.car_pet_switched, getString(nextPet.labelRes)),
+                                getString(R.string.car_widget_switched, getString(nextWidget.labelRes)),
                                 Toast.LENGTH_SHORT,
                             ).show()
                     }
-                    selectPet(savedPet, playOnce = false)
+                    selectWidget(savedWidget)
                 }.themed {
                     updateTheme(palette, palette === DashboardPalette.DARK)
                 }
+        val divider =
+            View(this).themed {
+                setBackgroundColor(if (palette === DashboardPalette.DARK) 0x20ffffff else 0x18162c45)
+            }
         centerClock = clock
-        centerPet = pet
+        centerWidget = widgetHost
         return LinearLayout(this)
             .apply {
                 orientation = LinearLayout.VERTICAL
                 clipToOutline = true
-                addView(clock, LinearLayout.LayoutParams(-1, 0, 0.52f))
-                addView(pet, LinearLayout.LayoutParams(-1, 0, 0.48f))
+                addView(clock, LinearLayout.LayoutParams(-1, 0, 0.50f))
+                addView(
+                    divider,
+                    LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply {
+                        setMargins(dp(18), 0, dp(18), 0)
+                    },
+                )
+                addView(widgetHost, LinearLayout.LayoutParams(-1, 0, 0.50f))
             }.themed {
                 background = glassDrawable(this, LiquidGlassVariant.SUBTLE_CARD, 22)
             }
@@ -608,7 +643,7 @@ class CarDashboardActivity :
 
     private fun setAppDrawerVisible(visible: Boolean) {
         appDrawer.visibility = if (visible) View.VISIBLE else View.GONE
-        updatePetAnimationVisibility()
+        updateCenterWidgetActivity()
         // Hide the map below the selector without detaching its live TextureView.
         dashboardContent.alpha = if (visible) 0f else 1f
         dashboardContent.importantForAccessibility =
@@ -640,7 +675,7 @@ class CarDashboardActivity :
             statusHandler.post(refreshProgress)
         }
         centerClock?.startUpdates()
-        updatePetAnimationVisibility()
+        updateCenterWidgetActivity()
     }
 
     override fun onStop() {
@@ -649,17 +684,13 @@ class CarDashboardActivity :
         statusHandler.removeCallbacks(refreshStatus)
         statusHandler.removeCallbacks(refreshProgress)
         centerClock?.stopUpdates()
-        updatePetAnimationVisibility()
+        updateCenterWidgetActivity()
         if (::networkStatus.isInitialized) simSignals.stop()
         super.onStop()
     }
 
-    private fun updatePetAnimationVisibility() {
-        if (dashboardStarted && ::appDrawer.isInitialized && appDrawer.visibility != View.VISIBLE) {
-            centerPet?.startIdleScheduler()
-        } else {
-            centerPet?.stopAnimations()
-        }
+    private fun updateCenterWidgetActivity() {
+        centerWidget?.setActive(dashboardStarted && ::appDrawer.isInitialized && appDrawer.visibility != View.VISIBLE)
     }
 
     private fun renderStatus(state: DashboardStatus) {
@@ -668,7 +699,6 @@ class CarDashboardActivity :
             batteryIcon(state, if (state.charging) palette.charging else palette.accent, palette.text, palette.dock),
         )
         batteryStatus.text = state.battery?.let { getString(R.string.car_battery_percent, it) }.orEmpty()
-        centerPet?.setCharging(state.charging)
         batteryIndicator.contentDescription =
             when {
                 state.battery == null -> getString(R.string.car_battery_unknown)
@@ -751,23 +781,56 @@ class CarDashboardActivity :
                 DashboardPanelOption(label = getString(R.string.car_choose_map), hasChevron = true, onSelect = ::chooseMap),
                 DashboardPanelOption(label = getString(R.string.car_choose_player), hasChevron = true, onSelect = ::choosePlayer),
             )
-        if (centerPet != null) {
-            items += DashboardPanelOption(label = getString(R.string.car_choose_pet), hasChevron = true, onSelect = ::choosePet)
+        if (centerWidget != null) {
+            items +=
+                DashboardPanelOption(
+                    label = getString(R.string.car_choose_center_widget),
+                    hasChevron = true,
+                    onSelect = ::chooseCenterWidget,
+                )
+        }
+        if (threePaneRow != null) {
+            items +=
+                DashboardPanelOption(
+                    label = getString(R.string.car_choose_pane_order),
+                    hasChevron = true,
+                    onSelect = ::choosePaneOrder,
+                )
         }
         showPanel(R.string.car_dashboard_settings, items)
     }
 
-    private fun choosePet() {
-        val current = centerPet?.currentState()?.pet ?: DashboardPet.OTTER
+    private fun choosePaneOrder() {
+        val current = threePaneRow?.paneOrder ?: DashboardThreePaneOrder.MAP_CLOCK_MUSIC
         showPanel(
-            R.string.car_choose_pet,
-            DashboardPet.entries.map { pet ->
+            R.string.car_choose_pane_order,
+            DashboardThreePaneOrder.entries.map { order ->
                 DashboardPanelOption(
-                    label = getString(pet.labelRes),
-                    selected = pet == current,
+                    label = order.slots.joinToString("  ·  ") { slot -> getString(slot.labelRes) },
+                    selected = order == current,
                 ) {
-                    getPreferences(MODE_PRIVATE).edit().putString(CENTER_PET, pet.id).apply()
-                    centerPet?.selectPet(pet, playOnce = true)
+                    getPreferences(MODE_PRIVATE).edit().putString(THREE_PANE_ORDER, order.id).apply()
+                    threePaneRow?.setPaneOrder(order)
+                    dashboardContent.post {
+                        updateAppInputBounds()
+                        invalidateGlassSubtree(dashboardContent)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun chooseCenterWidget() {
+        val current = centerWidget?.currentWidget() ?: DashboardCenterWidget.WEATHER
+        showPanel(
+            R.string.car_choose_center_widget,
+            DashboardCenterWidget.entries.map { widget ->
+                DashboardPanelOption(
+                    label = getString(widget.labelRes),
+                    selected = widget == current,
+                ) {
+                    getPreferences(MODE_PRIVATE).edit().putString(CENTER_WIDGET, widget.id).apply()
+                    centerWidget?.selectWidget(widget)
                 }
             },
         )
@@ -1003,7 +1066,7 @@ class CarDashboardActivity :
         val state = MediaSessionsState.nowPlaying
         if (dockPlayerIconPackage != (state?.pkg ?: preferredPlayerPackage())) renderPlayerButton(playerButton)
         val playing = state?.playing == true
-        centerPet?.setPlayingMusic(playing)
+        centerWidget?.setMediaState(playing)
         val action = getString(if (playing) R.string.car_pause else R.string.car_play)
         val icon = if (playing) R.drawable.ic_dashboard_pause else R.drawable.ic_play
         musicPlay.setImageResource(icon)
@@ -1227,7 +1290,7 @@ class CarDashboardActivity :
         ++launchGeneration
         playerResume.cancel()
         centerClock?.stopUpdates()
-        centerPet?.stopAnimations()
+        centerWidget?.release()
         MediaSessionsState.removeListener(refreshMedia)
         if (::panelHost.isInitialized) dismissPanel(restoreInput = false)
         if (::glassBackdrop.isInitialized) glassBackdrop.release()
@@ -1241,7 +1304,8 @@ class CarDashboardActivity :
         const val DOCK_TILE_CORNER_DP = 14
         const val DOCK_PLATE_GLYPH_INSET_DP = 13
         private const val CENTER_CLOCK_MODE = "center_clock_mode"
-        private const val CENTER_PET = "center_pet"
+        private const val CENTER_WIDGET = "center_widget"
+        private const val THREE_PANE_ORDER = "three_pane_order"
         private const val PREFERRED_PLAYER = "music_player_package"
         private val MEDIA_PACKAGES =
             listOf(

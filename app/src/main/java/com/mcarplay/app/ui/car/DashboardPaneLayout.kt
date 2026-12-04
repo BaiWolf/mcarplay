@@ -1,8 +1,107 @@
 package com.mcarplay.app.ui.car
 
+import android.content.Context
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import com.mcarplay.app.R
+
+internal enum class DashboardThreePaneSlot(
+    val labelRes: Int,
+) {
+    MAP(R.string.car_pane_map),
+    CLOCK(R.string.car_pane_clock),
+    MUSIC(R.string.car_pane_music),
+}
+
+internal enum class DashboardThreePaneOrder(
+    val id: String,
+    val slots: List<DashboardThreePaneSlot>,
+) {
+    MAP_CLOCK_MUSIC("map_clock_music", listOf(DashboardThreePaneSlot.MAP, DashboardThreePaneSlot.CLOCK, DashboardThreePaneSlot.MUSIC)),
+    MAP_MUSIC_CLOCK("map_music_clock", listOf(DashboardThreePaneSlot.MAP, DashboardThreePaneSlot.MUSIC, DashboardThreePaneSlot.CLOCK)),
+    CLOCK_MAP_MUSIC("clock_map_music", listOf(DashboardThreePaneSlot.CLOCK, DashboardThreePaneSlot.MAP, DashboardThreePaneSlot.MUSIC)),
+    MUSIC_MAP_CLOCK("music_map_clock", listOf(DashboardThreePaneSlot.MUSIC, DashboardThreePaneSlot.MAP, DashboardThreePaneSlot.CLOCK)),
+    CLOCK_MUSIC_MAP("clock_music_map", listOf(DashboardThreePaneSlot.CLOCK, DashboardThreePaneSlot.MUSIC, DashboardThreePaneSlot.MAP)),
+    MUSIC_CLOCK_MAP("music_clock_map", listOf(DashboardThreePaneSlot.MUSIC, DashboardThreePaneSlot.CLOCK, DashboardThreePaneSlot.MAP)),
+    ;
+
+    companion object {
+        fun fromId(id: String?): DashboardThreePaneOrder = entries.firstOrNull { it.id == id } ?: MAP_CLOCK_MUSIC
+    }
+}
+
+/**
+ * Equal-width 3-pane row that reorders MAP / CLOCK / MUSIC in onLayout without detaching views,
+ * preventing TextureView surface destruction and map flicker.
+ */
+internal class DashboardThreePaneRow(
+    context: Context,
+    private val mapPane: View,
+    private val clockPane: View,
+    private val musicPane: View,
+    private val gapPx: Int,
+    initialOrder: DashboardThreePaneOrder = DashboardThreePaneOrder.MAP_CLOCK_MUSIC,
+) : ViewGroup(context) {
+    var paneOrder: DashboardThreePaneOrder = initialOrder
+        private set
+
+    init {
+        addView(mapPane)
+        addView(clockPane)
+        addView(musicPane)
+    }
+
+    fun setPaneOrder(order: DashboardThreePaneOrder) {
+        if (paneOrder == order) return
+        paneOrder = order
+        requestLayout()
+        invalidate()
+    }
+
+    override fun onMeasure(
+        widthMeasureSpec: Int,
+        heightMeasureSpec: Int,
+    ) {
+        val totalW = MeasureSpec.getSize(widthMeasureSpec)
+        val totalH = MeasureSpec.getSize(heightMeasureSpec)
+        val availW = (totalW - 4 * gapPx).coerceAtLeast(0)
+        val paneH = (totalH - 2 * gapPx).coerceAtLeast(0)
+        val baseW = availW / 3
+        val rem = availW % 3
+        val heightSpec = MeasureSpec.makeMeasureSpec(paneH, MeasureSpec.EXACTLY)
+        paneOrder.slots.forEachIndexed { index, slot ->
+            val slotW = baseW + if (index < rem) 1 else 0
+            paneFor(slot).measure(MeasureSpec.makeMeasureSpec(slotW, MeasureSpec.EXACTLY), heightSpec)
+        }
+        setMeasuredDimension(totalW, totalH)
+    }
+
+    override fun onLayout(
+        changed: Boolean,
+        l: Int,
+        t: Int,
+        r: Int,
+        b: Int,
+    ) {
+        var x = gapPx
+        paneOrder.slots.forEach { slot ->
+            val child = paneFor(slot)
+            val w = child.measuredWidth
+            val h = child.measuredHeight
+            child.layout(x, gapPx, x + w, gapPx + h)
+            x += w + gapPx
+        }
+    }
+
+    private fun paneFor(slot: DashboardThreePaneSlot): View =
+        when (slot) {
+            DashboardThreePaneSlot.MAP -> mapPane
+            DashboardThreePaneSlot.CLOCK -> clockPane
+            DashboardThreePaneSlot.MUSIC -> musicPane
+        }
+}
 
 internal enum class DashboardPaneLayout(
     val hasSideMusic: Boolean,

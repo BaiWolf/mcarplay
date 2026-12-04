@@ -164,6 +164,66 @@ class DashboardPaneLayoutTest {
         assertTrue(topStatusDp + fiveButtonsDp <= maxDockHeightDp)
     }
 
+    @Test
+    fun threePaneOrderCatalogHasAllSixUniquePermutationsWithDefaultFallback() {
+        assertEquals(6, DashboardThreePaneOrder.entries.size)
+        val slotSets = DashboardThreePaneOrder.entries.map { it.slots.toSet() }
+        assertTrue(slotSets.all { it == DashboardThreePaneSlot.entries.toSet() })
+        assertEquals(
+            6,
+            DashboardThreePaneOrder.entries
+                .map { it.slots }
+                .distinct()
+                .size,
+        )
+
+        assertEquals(DashboardThreePaneOrder.MAP_CLOCK_MUSIC, DashboardThreePaneOrder.fromId(null))
+        assertEquals(DashboardThreePaneOrder.MAP_CLOCK_MUSIC, DashboardThreePaneOrder.fromId("invalid"))
+        DashboardThreePaneOrder.entries.forEach { order ->
+            assertEquals(order, DashboardThreePaneOrder.fromId(order.id))
+        }
+    }
+
+    @Test
+    fun threePaneRowReordersAllSixPermutationsWithEqualWidthsAndNoChildDetachment() {
+        val context = RuntimeEnvironment.getApplication()
+        val map = View(context)
+        val clock = View(context)
+        val music = View(context)
+        val row = DashboardThreePaneRow(context, map, clock, music, gapPx = 25)
+
+        DashboardThreePaneOrder.entries.forEach { order ->
+            row.setPaneOrder(order)
+            row.measure(
+                View.MeasureSpec.makeMeasureSpec(1719, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            )
+            row.layout(0, 0, 1719, 1080)
+
+            assertEquals(3, row.childCount)
+            assertSame(map, row.getChildAt(0))
+            assertSame(clock, row.getChildAt(1))
+            assertSame(music, row.getChildAt(2))
+
+            val orderedViews =
+                order.slots.map { slot ->
+                    when (slot) {
+                        DashboardThreePaneSlot.MAP -> map
+                        DashboardThreePaneSlot.CLOCK -> clock
+                        DashboardThreePaneSlot.MUSIC -> music
+                    }
+                }
+            val widths = orderedViews.map { it.width }
+            assertTrue(widths.max() - widths.min() <= 1)
+            assertEquals(1619, widths.sum())
+            assertEquals(25, orderedViews[0].left)
+            assertEquals(25, orderedViews[1].left - orderedViews[0].right)
+            assertEquals(25, orderedViews[2].left - orderedViews[1].right)
+            assertEquals(25, row.width - orderedViews[2].right)
+            assertEquals(listOf(1030, 1030, 1030), orderedViews.map { it.height })
+        }
+    }
+
     private fun measure(
         row: LinearLayout,
         width: Int,
