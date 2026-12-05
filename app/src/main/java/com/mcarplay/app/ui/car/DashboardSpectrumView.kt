@@ -52,6 +52,7 @@ internal class DashboardSpectrumView(
     private var updatesRunning = false
     private var animScheduled = false
     private val handler = Handler(Looper.getMainLooper())
+    private val analysisOwner = Any()
 
     private val rawBands = FloatArray(AudioSpectrumState.BAND_COUNT)
     private val displayBands = FloatArray(AudioSpectrumState.BAND_COUNT)
@@ -123,6 +124,7 @@ internal class DashboardSpectrumView(
     fun setMediaState(playing: Boolean) {
         if (playingMusic == playing) return
         playingMusic = playing
+        updateAudioConsumer()
         if (playing && updatesRunning && !animScheduled) {
             animScheduled = true
             handler.post(frameTick)
@@ -133,6 +135,7 @@ internal class DashboardSpectrumView(
     fun startUpdates() {
         if (updatesRunning) return
         updatesRunning = true
+        updateAudioConsumer()
         if (!animScheduled && (playingMusic || displayBands.any { it > 0.01f } || peakBands.any { it > 0.01f })) {
             animScheduled = true
             handler.post(frameTick)
@@ -143,6 +146,13 @@ internal class DashboardSpectrumView(
         updatesRunning = false
         animScheduled = false
         handler.removeCallbacks(frameTick)
+        updateAudioConsumer()
+        displayBands.fill(0f)
+        peakBands.fill(0f)
+    }
+
+    private fun updateAudioConsumer() {
+        AudioSpectrumState.setConsumerEnabled(analysisOwner, enabled = updatesRunning && playingMusic)
     }
 
     fun setBandsForTest(

@@ -4,129 +4,146 @@ import android.os.SystemClock
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln
+import kotlin.math.sin
 import kotlin.math.sqrt
+
+private const val PCM_FRAME_BYTES = 4 // PCM16 LE stereo
+internal const val SPECTRUM_WINDOW_FRAMES = 2048
+private const val SPECTRUM_WINDOW_BYTES = SPECTRUM_WINDOW_FRAMES * PCM_FRAME_BYTES
+private const val SILENCE_RMS_FLOOR = 0.0012f
+private val BAND_CENTERS_HZ =
+    floatArrayOf(55f, 80f, 115f, 165f, 230f, 320f, 450f, 630f, 880f, 1220f, 1680f, 2300f, 3150f, 4300f, 5800f, 7600f, 9500f, 11500f)
+private val BAND_UPPER_EDGES_HZ =
+    FloatArray(BAND_CENTERS_HZ.size) { i ->
+        if (i == BAND_CENTERS_HZ.lastIndex) 15_000f else sqrt(BAND_CENTERS_HZ[i] * BAND_CENTERS_HZ[i + 1])
+    }
+private val HANN_SCALE = DoubleArray(SPECTRUM_WINDOW_FRAMES) { hann(it, SPECTRUM_WINDOW_FRAMES) }
+private val FFT_REVERSED = IntArray(SPECTRUM_WINDOW_FRAMES) { Integer.reverse(it) ushr (32 - 11) }
+private val FFT_COS = DoubleArray(SPECTRUM_WINDOW_FRAMES / 2) { cos(-2.0 * PI * it / SPECTRUM_WINDOW_FRAMES) }
+private val FFT_SIN = DoubleArray(SPECTRUM_WINDOW_FRAMES / 2) { sin(-2.0 * PI * it / SPECTRUM_WINDOW_FRAMES) }
+
+private fun hann(
+    index: Int,
+    frameCount: Int,
+): Double = if (frameCount <= 2) 1.0 else 0.5 * (1.0 - cos(2.0 * PI * index / (frameCount - 1)))
+
+private fun pcm16(
+    pcm: ByteArray,
+    offset: Int,
+): Int = (pcm[offset + 1].toInt() shl 8) or (pcm[offset].toInt() and 0xff)
 
 internal fun computeSpectrumBands(
     pcm: ByteArray,
     length: Int,
     sampleRate: Int,
     out: FloatArray,
-    monoScratch: FloatArray = FloatArray(ANALYSIS_SAMPLES),
 ) {
-    if (out.isEmpty()) return
-    val totalFrames = (length.coerceAtMost(pcm.size)) / 4
-    if (totalFrames <= 0 || sampleRate <= 0) {
+    SpectrumAnalyzer().compute(pcm, length, sampleRate, out)
+}
+
+/** Fixed-size Hann-windowed FFT. Integrate contiguous bins, including between band centers. */
+private class SpectrumAnalyzer {
+    private val real = DoubleArray(SPECTRUM_WINDOW_FRAMES)
+    private val imag = DoubleArray(SPECTRUM_WINDOW_FRAMES)
+    private val powers = DoubleArray(BAND_CENTERS_HZ.size)
+
+    fun compute(
+        pcm: ByteArray,
+        length: Int,
+        sampleRate: Int,
+        out: FloatArray,
+    ) {
         out.fill(0f)
-        return
-    }
-    // Sample contiguous frames from the tail of the PCM slice (step=1 avoids high-frequency aliasing).
-    val sampleCount = totalFrames.coerceAtMost(monoScratch.size)
-    val startFrame = totalFrames - sampleCount
-    for (i in 0 until sampleCount) {
-        val base = (startFrame + i) * 4
-        val left = ((pcm[base + 1].toInt() shl 8) or (pcm[base].toInt() and 0xff)).toShort().toInt()
-        val right = ((pcm[base + 3].toInt() shl 8) or (pcm[base + 2].toInt() and 0xff)).toShort().toInt()
-        monoScratch[i] = (left + right) * (0.5f / 32768f)
-    }
-
-    val nyquist = sampleRate * 0.48f
-    val invN = 1f / sampleCount
-    val useCachedHann = sampleCount == ANALYSIS_SAMPLES
-    val hannDenom = (sampleCount - 1).coerceAtLeast(1)
-    val count = minOf(out.size, BAND_FREQS_HZ.size)
-    val maxBandDenom = (count - 1).coerceAtLeast(1)
-
-    for (band in 0 until count) {
-        val freq = BAND_FREQS_HZ[band]
-        if (freq >= nyquist) {
-            out[band] = 0f
-            continue
+        val frames = length.coerceIn(0, pcm.size) / PCM_FRAME_BYTES
+        val n = minOf(frames, SPECTRUM_WINDOW_FRAMES)
+        if (out.isEmpty() || n <= 0 || sampleRate <= 0) return
+        real.fill(0.0)
+        imag.fill(0.0)
+        powers.fill(0.0)
+        val start = (frames - n) * PCM_FRAME_BYTES
+        for (i in 0 until n) {
+            val at = start + i * PCM_FRAME_BYTES
+            val mono = (pcm16(pcm, at) + pcm16(pcm, at + 2)) / 65_536.0
+            real[FFT_REVERSED[i]] = mono * if (n == SPECTRUM_WINDOW_FRAMES) HANN_SCALE[i] else hann(i, n)
         }
-        val omega = (2.0 * PI * freq / sampleRate).toFloat()
-        val coeff = 2f * cos(omega)
-        var sPrev = 0f
-        var sPrev2 = 0f
-        for (n in 0 until sampleCount) {
-            val hann =
-                if (useCachedHann) {
-                    HANN_SCALE[n]
-                } else {
-                    0.5f * (1f - cos((2.0 * PI * n / hannDenom).toFloat()))
+        transform()
+        var band = 0
+        val binHz = sampleRate.toFloat() / SPECTRUM_WINDOW_FRAMES
+        val upperHz = minOf(sampleRate * 0.48f, BAND_UPPER_EDGES_HZ.last())
+        for (bin in 1 until SPECTRUM_WINDOW_FRAMES / 2) { // exclude DC
+            val hz = bin * binHz
+            if (hz >= upperHz) break
+            if (hz < 35f) continue
+            while (hz >= BAND_UPPER_EDGES_HZ[band]) band++
+            powers[band] += real[bin] * real[bin] + imag[bin] * imag[bin]
+        }
+        // With a partial/zero-padded window the same energy is spread over more bins.
+        val scale = 2.4 / sqrt(n.toDouble() * SPECTRUM_WINDOW_FRAMES)
+        val count = minOf(out.size, powers.size)
+        for (i in 0 until count) {
+            val rms = (sqrt(powers[i]) * scale).toFloat()
+            if (rms < SILENCE_RMS_FLOOR) continue
+            val tilt = 1f + (i.toFloat() / (BAND_CENTERS_HZ.size - 1)) * 2.4f
+            out[i] = (ln(1f + rms * tilt * 32f) / ln(33f)).coerceIn(0f, 1f)
+        }
+    }
+
+    private fun transform() {
+        var size = 2
+        while (size <= SPECTRUM_WINDOW_FRAMES) {
+            val half = size / 2
+            val stride = SPECTRUM_WINDOW_FRAMES / size
+            for (start in real.indices step size) {
+                for (j in 0 until half) {
+                    val i = start + j
+                    val k = i + half
+                    val angle = j * stride
+                    val r = real[k] * FFT_COS[angle] - imag[k] * FFT_SIN[angle]
+                    val q = real[k] * FFT_SIN[angle] + imag[k] * FFT_COS[angle]
+                    real[k] = real[i] - r
+                    imag[k] = imag[i] - q
+                    real[i] += r
+                    imag[i] += q
                 }
-            val windowed = monoScratch[n] * hann
-            val s = windowed + coeff * sPrev - sPrev2
-            sPrev2 = sPrev
-            sPrev = s
+            }
+            size *= 2
         }
-        val power = (sPrev * sPrev + sPrev2 * sPrev2 - coeff * sPrev * sPrev2).coerceAtLeast(0f)
-        val rms = sqrt(power) * invN * 2.4f
-        if (rms < SILENCE_RMS_FLOOR) {
-            out[band] = 0f
-            continue
-        }
-        val tilt = 1f + (band.toFloat() / maxBandDenom) * 2.4f
-        val compressed = (ln(1f + rms * tilt * 32f) / ln(33f)).coerceIn(0f, 1f)
-        out[band] = compressed
-    }
-    for (band in count until out.size) {
-        out[band] = 0f
     }
 }
 
-private const val ANALYSIS_SAMPLES = 256
-private const val SILENCE_RMS_FLOOR = 0.0012f
-private val BAND_FREQS_HZ =
-    floatArrayOf(
-        55f,
-        80f,
-        115f,
-        165f,
-        230f,
-        320f,
-        450f,
-        630f,
-        880f,
-        1220f,
-        1680f,
-        2300f,
-        3150f,
-        4300f,
-        5800f,
-        7600f,
-        9500f,
-        11500f,
-    )
-private val HANN_SCALE =
-    FloatArray(ANALYSIS_SAMPLES) { index ->
-        0.5f * (1f - cos((2.0 * PI * index / (ANALYSIS_SAMPLES - 1)).toFloat()))
-    }
-
-/** Lock-free ping-pong buffer holding the latest 18-band audio spectrum snapshot from AudioSender. */
+/** One currently visible, playing visualization consumes PCM. Audio playback does not depend on this state. */
 internal object AudioSpectrumState {
     const val BAND_COUNT = 18
     private const val MIN_PUBLISH_INTERVAL_MS = 33L
     private const val STALE_AFTER_MS = 350L
+    private const val PCM_GAP_MS = 150L
     private const val AGC_MIN_PEAK = 0.22f
     private const val AGC_DECAY = 0.985f
 
-    private class Snapshot(
-        val bands: FloatArray = FloatArray(BAND_COUNT),
-        var updatedAtMs: Long = 0L,
-    )
-
     private val lock = Any()
-    private val monoScratch = FloatArray(ANALYSIS_SAMPLES)
+    private val analyzer = SpectrumAnalyzer()
+    private val spectrumPcm = ByteArray(SPECTRUM_WINDOW_BYTES)
+    private var spectrumBytes = 0
     private val rawBands = FloatArray(BAND_COUNT)
-    private val smoothed = FloatArray(BAND_COUNT)
-    private val slotA = Snapshot()
-    private val slotB = Snapshot()
+    private val bands = FloatArray(BAND_COUNT)
     private var agcPeak = AGC_MIN_PEAK
+    private var currentSampleRate = 0
+    private var lastInputMs = -1L
+    private var lastPublishMs = -1L
 
     @Volatile
-    private var activeSnapshot = slotA
+    private var owner: Any? = null
 
-    @Volatile
-    private var lastPublishAtMs = 0L
+    fun setConsumerEnabled(
+        owner: Any,
+        enabled: Boolean,
+    ) {
+        synchronized(lock) {
+            if ((this.owner === owner) == enabled) return
+            this.owner = if (enabled) owner else null
+            resetInputLocked()
+        }
+    }
 
     fun publishPcm(
         pcm: ByteArray,
@@ -134,62 +151,71 @@ internal object AudioSpectrumState {
         sampleRate: Int,
         nowMs: Long = SystemClock.elapsedRealtime(),
     ) {
-        if (nowMs - lastPublishAtMs < MIN_PUBLISH_INTERVAL_MS && lastPublishAtMs > 0L) return
+        if (owner == null || sampleRate <= 0) return // No analysis when weather, driving card or paused.
+        val size = length.coerceIn(0, pcm.size) / PCM_FRAME_BYTES * PCM_FRAME_BYTES
+        if (size == 0) return
         synchronized(lock) {
-            if (nowMs - lastPublishAtMs < MIN_PUBLISH_INTERVAL_MS && lastPublishAtMs > 0L) return
-            lastPublishAtMs = nowMs
-            computeSpectrumBands(pcm, length, sampleRate, rawBands, monoScratch)
-            val framePeak = rawBands.maxOrNull() ?: 0f
-            agcPeak = maxOf(framePeak, agcPeak * AGC_DECAY).coerceAtLeast(AGC_MIN_PEAK)
-            for (i in 0 until BAND_COUNT) {
-                val raw = rawBands[i]
-                val target =
-                    if (raw <= 0f) {
-                        0f
-                    } else {
-                        val norm = (raw / agcPeak).coerceIn(0f, 1f)
-                        (sqrt(norm) * 0.85f + norm * 0.15f).coerceIn(0f, 1f)
-                    }
-                val prev = smoothed[i]
-                smoothed[i] =
-                    if (target >= prev) {
-                        prev + (target - prev) * 0.72f
-                    } else {
-                        prev * 0.62f + target * 0.38f
-                    }
+            if (owner == null) return
+            if (currentSampleRate != sampleRate || (lastInputMs >= 0L && nowMs - lastInputMs !in 0L..PCM_GAP_MS)) {
+                resetInputLocked()
             }
-            val next = if (activeSnapshot === slotA) slotB else slotA
-            smoothed.copyInto(next.bands)
-            next.updatedAtMs = nowMs
-            activeSnapshot = next
+            currentSampleRate = sampleRate
+            lastInputMs = nowMs
+            appendSpectrumPcm(pcm, size)
+            if (lastPublishMs >= 0L && nowMs - lastPublishMs < MIN_PUBLISH_INTERVAL_MS) return
+            publishSpectrumLocked(sampleRate)
+            lastPublishMs = nowMs
         }
     }
 
     fun readBands(
         nowMs: Long,
         out: FloatArray,
-    ): Boolean {
-        val snap = activeSnapshot
-        if (snap.updatedAtMs <= 0L || nowMs - snap.updatedAtMs > STALE_AFTER_MS) {
-            return false
+    ): Boolean =
+        synchronized(lock) {
+            if (owner == null || !isFreshLocked(nowMs)) return false
+            bands.copyInto(out, endIndex = minOf(out.size, bands.size))
+            true
         }
-        val copyCount = minOf(out.size, snap.bands.size)
-        for (i in 0 until copyCount) {
-            out[i] = snap.bands[i]
-        }
-        return true
+
+    /** AudioSender may restart while the dashboard stays visible. Reset audio, not the consumer. */
+    fun reset() {
+        synchronized(lock) { resetInputLocked() }
     }
 
-    fun reset() {
-        synchronized(lock) {
-            lastPublishAtMs = 0L
-            agcPeak = AGC_MIN_PEAK
-            smoothed.fill(0f)
-            slotA.bands.fill(0f)
-            slotA.updatedAtMs = 0L
-            slotB.bands.fill(0f)
-            slotB.updatedAtMs = 0L
-            activeSnapshot = slotA
+    private fun isFreshLocked(nowMs: Long): Boolean = lastPublishMs >= 0L && nowMs - lastPublishMs in 0L..STALE_AFTER_MS
+
+    private fun resetInputLocked() {
+        spectrumBytes = 0
+        bands.fill(0f)
+        agcPeak = AGC_MIN_PEAK
+        currentSampleRate = 0
+        lastInputMs = -1L
+        lastPublishMs = -1L
+    }
+
+    private fun appendSpectrumPcm(
+        pcm: ByteArray,
+        size: Int,
+    ) {
+        val added = minOf(size, spectrumPcm.size)
+        val keep = minOf(spectrumBytes, spectrumPcm.size - added)
+        if (keep > 0 && keep != spectrumBytes) {
+            spectrumPcm.copyInto(spectrumPcm, startIndex = spectrumBytes - keep, endIndex = spectrumBytes)
+        }
+        pcm.copyInto(spectrumPcm, destinationOffset = keep, startIndex = size - added, endIndex = size)
+        spectrumBytes = keep + added
+    }
+
+    private fun publishSpectrumLocked(sampleRate: Int) {
+        analyzer.compute(spectrumPcm, spectrumBytes, sampleRate, rawBands)
+        val framePeak = rawBands.maxOrNull() ?: 0f
+        agcPeak = maxOf(framePeak, agcPeak * AGC_DECAY).coerceAtLeast(AGC_MIN_PEAK)
+        for (i in bands.indices) {
+            val norm = (rawBands[i] / agcPeak).coerceIn(0f, 1f)
+            val target = sqrt(norm) * 0.85f + norm * 0.15f
+            val prev = bands[i]
+            bands[i] = prev + (target - prev) * if (target >= prev) 0.72f else 0.38f
         }
     }
 }

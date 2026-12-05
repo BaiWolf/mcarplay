@@ -167,32 +167,66 @@ class DashboardCenterWidgetsTest {
         AudioSpectrumState.reset()
         var nowMs = 1_000L
         val view = DashboardSpectrumView(RuntimeEnvironment.getApplication(), nowElapsedMs = { nowMs })
+        val pcm = alternatingStereoPcm()
         try {
             view.setMediaState(playing = true)
-            assertTrue("No PCM: stay at rest even when the player says it is playing", view.stepFrame())
-
-            // 500 Hz stereo test tone at 48 kHz (96 samples per period).
-            val pcm =
-                ByteArray(256 * 4) { index ->
-                    when {
-                        index % 2 == 0 -> 0
-                        index / 4 % 96 < 48 -> 48
-                        else -> -48
-                    }
-                }
-            AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, nowMs)
-            assertFalse("Fresh PCM: bars should respond", view.stepFrame())
-
-            nowMs += 351L
-            repeat(60) { view.stepFrame() }
-            assertTrue("Stale PCM: decay to rest without a synthetic beat", view.stepFrame())
-
-            AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, nowMs)
-            assertFalse("Fresh PCM after a gap: resume the spectrum", view.stepFrame())
+            view.startUpdates()
+            for (style in DashboardSpectrumStyle.entries) {
+                AudioSpectrumState.reset()
+                view.selectStyle(style)
+                repeat(60) { view.stepFrame() }
+                assertTrue("$style must rest without PCM", view.stepFrame())
+                AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, nowMs)
+                assertFalse("$style must respond to fresh PCM", view.stepFrame())
+                nowMs += 351L
+                repeat(60) { view.stepFrame() }
+                assertTrue("$style must decay without a synthetic beat", view.stepFrame())
+                AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, nowMs)
+                assertFalse("$style must resume when fresh PCM returns", view.stepFrame())
+            }
         } finally {
+            view.stopUpdates()
             AudioSpectrumState.reset()
         }
     }
+
+    @Test
+    fun switchingToWeatherStopsAudioAnalysisAndRequiresFreshAudioOnReturn() {
+        val host = DashboardCenterWidgetHost(RuntimeEnvironment.getApplication())
+        val pcm = alternatingStereoPcm()
+        val bands = FloatArray(AudioSpectrumState.BAND_COUNT)
+        try {
+            host.spectrumView.selectStyle(DashboardSpectrumStyle.WAVEFORM)
+            host.selectWidget(DashboardCenterWidget.SPECTRUM)
+            host.setActive(true)
+            host.setMediaState(playing = true)
+            AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, 1_000L)
+            assertTrue(AudioSpectrumState.readBands(1_000L, bands))
+            host.spectrumView.selectStyle(DashboardSpectrumStyle.NEON_EQ)
+            assertTrue("Style changes use the same spectrum history", AudioSpectrumState.readBands(1_040L, bands))
+
+            host.selectWidget(DashboardCenterWidget.WEATHER)
+            AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, 1_080L)
+            assertFalse(AudioSpectrumState.readBands(1_080L, bands))
+            host.selectWidget(DashboardCenterWidget.SPECTRUM)
+            assertFalse(AudioSpectrumState.readBands(1_080L, bands))
+            AudioSpectrumState.publishPcm(pcm, pcm.size, 48_000, 1_120L)
+            assertTrue(AudioSpectrumState.readBands(1_120L, bands))
+        } finally {
+            host.release()
+            AudioSpectrumState.reset()
+        }
+    }
+
+    // 500 Hz stereo test tone at 48 kHz (96 samples per period).
+    private fun alternatingStereoPcm(): ByteArray =
+        ByteArray(512 * 4) { index ->
+            when {
+                index % 2 == 0 -> 0
+                index / 4 % 96 < 48 -> 48
+                else -> -48
+            }
+        }
 
     @Test
     fun allThreeCenterWidgetsDrawSafelyAcrossDarkAndLightThemesAndSwitchCleanly() {
