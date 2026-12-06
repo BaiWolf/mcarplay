@@ -1,6 +1,7 @@
 package com.mcarplay.app.ui.car
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,24 +18,22 @@ class DashboardMapLaunchTest {
                 dashboardAppLaunchAttempts(
                     packageName = pkg,
                     flattenedComponent = component,
-                    displayId = 205,
                     preferPortraitMapEntry = false,
                 )
             assertEquals(listOf(DashboardAppEntryKind.CAR_LANDSCAPE, DashboardAppEntryKind.STANDARD), dualPane.map { it.kind })
-            assertTrue(dualPane[0].command.contains("com.ucar.intent.action.UCAR"))
-            assertTrue(dualPane[0].command.contains("--ez isUCarNaviUseVerticalScreenLayout false"))
-            assertEquals("am start --display 205 -n '$component'", dualPane[1].command)
+            assertTrue(dualPane[0].command(205).contains("com.ucar.intent.action.UCAR"))
+            assertTrue(dualPane[0].command(205).contains("--ez isUCarNaviUseVerticalScreenLayout false"))
+            assertEquals("am start --display 205 -n '$component'", dualPane[1].command(205))
 
             val threePane =
                 dashboardAppLaunchAttempts(
                     packageName = pkg,
                     flattenedComponent = component,
-                    displayId = 205,
                     preferPortraitMapEntry = true,
                 )
             assertEquals(listOf(DashboardAppEntryKind.STANDARD, DashboardAppEntryKind.CAR_LANDSCAPE), threePane.map { it.kind })
-            assertEquals("am start --display 205 -n '$component'", threePane[0].command)
-            assertTrue(threePane[1].command.contains("com.ucar.intent.action.UCAR"))
+            assertEquals("am start --display 205 -n '$component'", threePane[0].command(205))
+            assertTrue(threePane[1].command(205).contains("com.ucar.intent.action.UCAR"))
         }
     }
 
@@ -51,18 +50,11 @@ class DashboardMapLaunchTest {
                     dashboardAppLaunchAttempts(
                         packageName = pkg,
                         flattenedComponent = component,
-                        displayId = 310,
                         preferPortraitMapEntry = preferPortrait,
                     )
-                assertEquals(
-                    listOf(
-                        DashboardAppLaunchAttempt(
-                            DashboardAppEntryKind.STANDARD,
-                            "am start --display 310 -n '$component'",
-                        ),
-                    ),
-                    attempts,
-                )
+                assertEquals(DashboardAppEntryKind.STANDARD, attempts.single().kind)
+                assertEquals("am start --display 310 -n '$component'", attempts.single().command(310))
+                assertFalse(attempts.single().destroyContentOnRemoval)
             }
         }
     }
@@ -72,9 +64,38 @@ class DashboardMapLaunchTest {
         dashboardAppLaunchAttempts(
             packageName = "com.autonavi.minimap",
             flattenedComponent = "com.autonavi.minimap/.Main;rm -rf /",
-            displayId = 100,
             preferPortraitMapEntry = true,
         )
+    }
+
+    @Test
+    fun onlyAmapUcarEntryUsesTheDisplayThatDestroysItsContentOnRemoval() {
+        val amap = threePaneAmapAttempts()
+        assertEquals(listOf(false, true), amap.map { it.destroyContentOnRemoval })
+        assertTrue(amap[1].command(601).contains("--display 601"))
+        assertTrue(amap[1].command(601).contains("--ei displayId 601"))
+        assertEquals("am start --display 602 -n 'com.autonavi.minimap/.Main'", amap[0].command(602))
+        val baidu = dashboardAppLaunchAttempts("com.baidu.BaiduMap", "com.baidu.BaiduMap/.Main", preferPortraitMapEntry = false)
+        assertTrue(baidu.none { it.destroyContentOnRemoval })
+    }
+
+    @Test
+    fun failedAmapUcarStartFallsBackToANonDisposableDisplayPolicy() {
+        val attempts = threePaneAmapAttempts().reversed()
+        val policies = mutableListOf<Boolean>()
+        val results = mutableListOf<Boolean>()
+        runDashboardAppLaunchAttempts(
+            attempts = attempts,
+            isCurrent = { true },
+            start = {
+                policies.add(it.destroyContentOnRemoval)
+                !it.destroyContentOnRemoval
+            },
+            verify = null,
+            completed = { results.add(it) },
+        )
+        assertEquals(listOf(true, false), policies)
+        assertEquals(listOf(true), results)
     }
 
     @Test
@@ -141,7 +162,6 @@ class DashboardMapLaunchTest {
         dashboardAppLaunchAttempts(
             packageName = "com.autonavi.minimap",
             flattenedComponent = "com.autonavi.minimap/.Main",
-            displayId = 205,
             preferPortraitMapEntry = true,
         )
 }
